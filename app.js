@@ -1,1360 +1,679 @@
-let model = null;
+const SEARCH_HISTORY_STORAGE_KEY = "gomi_search_history_v1";
+const GOMI_DATA_URL = "./gomi.json";
 
 let garbageData = [];
-
+let currentResults = [];
 let currentKana = "";
 let currentKubun = "";
+let currentHighlightKeyword = "";
 let displayLimit = 50;
-let currentResults = [];
-
+let scrollObserver = null;
 let searchHistory = [];
+let historySaveTimer = null;
+let isResettingScreen = false;
+let model = null;
 
+// --------------------
+// 文字列正規化・エスケープ
+// --------------------
+function normalizeText(str) {
+    return String(str || "")
+        .replace(/<br\s*\/?>/gi, " ")
+        .replace(/[\r\n]+/g, " ")
+        .normalize("NFKC")
+        .toLowerCase()
+        .replace(/\s+/g, " ")
+        .trim();
+}
 
+function escapeHtml(str) {
+    return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
 
-
-
-
-
-
-function searchGarbage(keyword){
-
-    if(!keyword) return;
-
-   const normalizedKeyword =
-    normalizeText(keyword);
-
-const results = garbageData.filter(item => {
-
-    const normalizedName =
-        normalizeText(item.name);
-
-    return normalizedName.includes(
-        normalizedKeyword
+function formatDisplayText(str) {
+    return escapeHtml(
+        String(str || "")
+            .replace(/<br\s*\/?>/gi, " ")
+            .replace(/[\r\n]+/g, " ")
+            .normalize("NFKC")
+            .replace(/\s+/g, " ")
+            .trim()
     );
-
-});
-
-results.sort((a, b) => {
-
-    const aName =
-        normalizeText(a.name);
-
-    const bName =
-        normalizeText(b.name);
-
-    const aStarts =
-        aName.startsWith(normalizedKeyword);
-
-    const bStarts =
-        bName.startsWith(normalizedKeyword);
-
-    if (aStarts && !bStarts) return -1;
-
-    if (!aStarts && bStarts) return 1;
-
-    return aName.length - bName.length;
-
-});
-
-results.sort((a, b) => {
-
-    const aName =
-        normalizeText(a.name);
-
-    const bName =
-        normalizeText(b.name);
-
-    const aStarts =
-        aName.startsWith(normalizedKeyword);
-
-    const bStarts =
-        bName.startsWith(normalizedKeyword);
-
-    if (aStarts && !bStarts) return -1;
-
-    if (!aStarts && bStarts) return 1;
-
-    return aName.length - bName.length;
-
-});
-
-    currentResults = results;
-
-    displayResults(results);
 }
 
+function highlightText(text, keyword) {
+    const safeText = formatDisplayText(text);
+    const normKeyword = normalizeText(keyword);
+    if (!normKeyword) return safeText;
 
-
-
-
-async function loadModel() {
-
-    document.getElementById("aiResult").innerHTML =
-        "AIモデル読込中...";
-
-    model = await mobilenet.load();
-
-    document.getElementById("aiResult").innerHTML =
-        "AI準備完了";
+    const escapedKeyword = normKeyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(`(${escapedKeyword})`, "gi");
+    return safeText.replace(regex, "<mark>$1</mark>");
 }
 
-// 検索欄へ反映
-const searchInput =
-    document.getElementById("searchInput");
-
-if (searchInput) {
-    searchInput.value = name;
+// --------------------
+// gomi.json 読み込み
+// --------------------
+async function loadGarbageData() {
+    const resultCountEl = document.getElementById("resultCount");
+    try {
+        const res = await fetch(GOMI_DATA_URL, { cache: "no-store" });
+        if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        garbageData = Array.isArray(data) ? data : [];
+    } catch (err) {
+        console.error("gomi.json の読み込みに失敗しました:", err);
+        garbageData = [];
+        if (resultCountEl) {
+            resultCountEl.innerHTML = "ごみデータの読み込みに失敗しました。";
+        }
+    }
 }
 
-
 // --------------------
-// JSON読込
+// 検索履歴の localStorage 連携
 // --------------------
-
-fetch("gomi.json")
-    .then(response => response.json())
-    .then(data => {
-
-        garbageData = data;
-
-        console.log(
-            "読込件数:",
-            garbageData.length
-        );
-
-        document
-            .getElementById("count")
-            .innerHTML =
-            `登録品目数：${garbageData.length}件`;
-
-        updateGojuonCounts();
-
-    });
-
-// --------------------
-// 検索イベント
-// --------------------
-
-document
-    .getElementById("searchBox")
-    .addEventListener("input", searchItem);
-
-// --------------------
-// 文字正規化
-// --------------------
-
-function normalizeText(str){
-
-    let text = str.toLowerCase();
-
-    const searchAlias = {
-
-        "pet":"ペット",
-        "bottle":"ボトル",
-        "plastic":"プラスチック",
-
-        "can":"缶",
-        "glass":"コップ",
-        "cup":"コップ",
-
-        "paper":"紙",
-        "newspaper":"新聞",
-        "magazine":"雑誌",
-
-        "battery":"電池",
-
-        "spray":"スプレー",
-        "lighter":"ライター",
-
-        "umbrella":"傘",
-
-        "vinyl":"ビニール"
-
-    };
-
-    Object.keys(searchAlias).forEach(key => {
-
-        text = text.replaceAll(
-            key,
-            searchAlias[key]
-        );
-
-    });
-
-    return text
-        .replace(/[ァ-ヶ]/g, s =>
-            String.fromCharCode(
-                s.charCodeAt(0) - 0x60
-            )
-        );
-
+function loadSearchHistory() {
+    try {
+        const raw = localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed
+            .map(word => normalizeText(String(word || "").trim()))
+            .filter(Boolean)
+            .slice(0, 10);
+    } catch (err) {
+        console.warn("検索履歴の読み込みに失敗しました:", err);
+        return [];
+    }
 }
 
-function updateHistory(){
+function saveSearchHistory() {
+    try {
+        localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify(searchHistory));
+    } catch (err) {
+        console.warn("検索履歴の保存に失敗しました:", err);
+    }
+}
 
-    const area =
-        document.getElementById("searchHistory");
+function removeStoredSearchHistory() {
+    try {
+        localStorage.removeItem(SEARCH_HISTORY_STORAGE_KEY);
+    } catch (err) {
+        console.warn("検索履歴の削除に失敗しました:", err);
+    }
+}
 
-    let html =
-    `
+function recordSearchHistory(rawWord) {
+    const word = normalizeText(String(rawWord || "").trim());
+    if (!word) return;
+
+    searchHistory = searchHistory.filter(item => item !== word);
+    searchHistory.unshift(word);
+    searchHistory = searchHistory.slice(0, 10);
+    saveSearchHistory();
+    updateHistory();
+}
+
+function updateHistory() {
+    const area = document.getElementById("searchHistory");
+    if (!area) return;
+
+    let html = `
     <h4>🕒 最近の検索</h4>
-    
-    <button onclick="clearHistory()">
+    <button
+      type="button"
+      onpointerdown="isResettingScreen = true;"
+      onmousedown="isResettingScreen = true;"
+      onclick="clearHistory()">
     🔄 画面リセット
-</button>
-    
-    
+    </button>
     <br><br>
     `;
 
-if(searchHistory.length === 0){
-
-    html += "履歴なし";
-
-}
-
-
-
-    searchHistory.forEach(word => {
-
-        html += `
-        <button
-            onclick="selectHistory('${word}')">
-            ${word}
-        </button>
-        `;
-
-    });
+    if (searchHistory.length === 0) {
+        html += `<p class="history-empty">まだ検索履歴はありません。</p>`;
+    } else {
+        searchHistory.forEach((word) => {
+            const escapedWord = escapeHtml(word);
+            html += `<button type="button" class="historyBtn" onclick="applyHistoryWord('${escapedWord}')">${escapedWord}</button> `;
+        });
+    }
 
     area.innerHTML = html;
-
 }
 
+function applyHistoryWord(word) {
+    const searchBox = document.getElementById("searchBox");
+    if (!searchBox) return;
 
-function selectHistory(word){
-
-    document.getElementById("searchBox").value =
-        word;
-
-    searchItem();
-
+    searchBox.value = word;
+    updateClearSearchButton();
+    performSearch();
+    recordSearchHistory(word);
 }
-
-function clearHistory(){
-
-    searchHistory = [];
-
-    updateHistory();
-
-    currentResults = [];
-
-    displayResults([]);
-
-    document.getElementById("resultCount")
-        .innerHTML = "";
-
-    document.getElementById("searchBox")
-        .value = "";
-
-}
-
 
 // --------------------
-// 通常検索
+// オフライン案内・AIモデル読み込み
 // --------------------
+function getOfflineAiGuideMessage() {
+    return "オフラインのためAI判定は使えません。文字または五十音で検索してください。";
+}
 
-function searchItem() {
+function showOfflineAiNotice(targetEl) {
+    if (!targetEl) return;
+    targetEl.innerHTML = getOfflineAiGuideMessage();
+}
 
+async function loadModel() {
+    const aiResultEl = document.getElementById("aiResult");
+
+    if (!navigator.onLine) {
+        model = null;
+        showOfflineAiNotice(aiResultEl);
+        return;
+    }
+
+    try {
+        if (aiResultEl) {
+            aiResultEl.innerHTML = "AIモデル読込中...";
+        }
+        model = await mobilenet.load();
+        if (aiResultEl) {
+            aiResultEl.innerHTML = "AI準備完了";
+        }
+    } catch (err) {
+        console.error("AIモデル読込エラー:", err);
+        model = null;
+        if (!navigator.onLine) {
+            showOfflineAiNotice(aiResultEl);
+        } else if (aiResultEl) {
+            aiResultEl.innerHTML = "AIモデルを読み込めませんでした。文字または五十音で検索してください。";
+        }
+    }
+}
+
+// --------------------
+// 検索・五十音絞り込み・描画
+// --------------------
+function matchesKana(item, targetKana) {
+    if (!targetKana) return true;
+    const normTarget = normalizeText(targetKana);
+    const normYomi = normalizeText(item.yomi);
+    return normYomi === normTarget || normYomi.startsWith(normTarget);
+}
+
+function matchesKubun(item, targetKubun) {
+    if (!targetKubun) return true;
+    return normalizeText(item.kubun).includes(normalizeText(targetKubun));
+}
+
+function matchesKeyword(item, keyword) {
+    const normKeyword = normalizeText(keyword);
+    if (!normKeyword) return true;
+
+    const searchableText = [
+        item.name,
+        item.yomi,
+        item.kubun,
+        item.type,
+        item.hinmoku,
+        item.method,
+        item.carry
+    ]
+        .map(normalizeText)
+        .join(" ");
+
+    return searchableText.includes(normKeyword);
+}
+
+function performSearch() {
+    const searchBox = document.getElementById("searchBox");
+    const keyword = searchBox ? searchBox.value : "";
+    const normKeyword = normalizeText(keyword);
+
+    currentHighlightKeyword = normKeyword;
     displayLimit = 50;
 
-    currentKana = "";
-    currentKubun = "";
+    if (!normKeyword && !currentKana && !currentKubun) {
+        currentResults = [];
+        renderResults();
+        return;
+    }
 
-    const word =
-    normalizeText(
-        document
-            .getElementById("searchBox")
-            .value
-            .trim()
+    currentResults = garbageData.filter(item =>
+        matchesKana(item, currentKana) &&
+        matchesKubun(item, currentKubun) &&
+        matchesKeyword(item, normKeyword)
     );
 
-if(word){
-
-    searchHistory =
-        searchHistory.filter(
-            item => item !== word
-        );
-
-    searchHistory.unshift(word);
-
-    searchHistory =
-        searchHistory.slice(0, 10);
-
-    updateHistory();
-
+    renderResults();
 }
 
+function renderResults() {
+    const resultCountEl = document.getElementById("resultCount");
+    const resultEl = document.getElementById("result");
 
-
-
-
-
-
-const results =
-    garbageData.filter(item => {
-
-        return (
-
-            normalizeText(item.name)
-                .includes(word)
-
-            ||
-
-            normalizeText(item.yomi)
-                .includes(word)
-
-        );
-
-    });
-               
-            results.sort((a, b) => {
-
-                const yomiA =
-                    a.yomi || a.name;
-
-                const yomiB =
-                    b.yomi || b.name;
-
-                return yomiA.localeCompare(
-                    yomiB,
-                    "ja"
-                );
-
-            });
-
-    if (word === "") {
-
-        document
-            .getElementById("resultCount")
-            .innerHTML = "";
-
-    }
-    else {
-
-        document
-            .getElementById("resultCount")
-            .innerHTML =
-            `検索結果：${results.length}件`;
-
+    if (scrollObserver) {
+        scrollObserver.disconnect();
+        scrollObserver = null;
     }
 
+    if (!resultCountEl || !resultEl) return;
 
-    currentResults = results;
+    const searchBox = document.getElementById("searchBox");
+    const hasKeyword = Boolean(searchBox && normalizeText(searchBox.value));
 
-    displayResults(results);
+    if (!hasKeyword && !currentKana && !currentKubun) {
+        resultCountEl.innerHTML = "";
+        resultEl.innerHTML = "";
+        updateGoTopButtonVisibility();
+        return;
+    }
 
+    const total = currentResults.length;
+    resultCountEl.innerHTML = `検索結果：<strong>${total}</strong>件`;
+
+    if (total === 0) {
+        resultEl.innerHTML = `<p class="no-result">該当するごみ分別情報が見つかりませんでした。</p>`;
+        updateGoTopButtonVisibility();
+        return;
+    }
+
+    const sliceItems = currentResults.slice(0, displayLimit);
+  
+  const cardsHtml = sliceItems.map((item) => {
+        const nameHtml = highlightText(item.name, currentHighlightKeyword);
+        const kubunHtml = highlightText(item.kubun, currentHighlightKeyword);
+        const typeHtml = item.type ? `<p><b>種類：</b>${highlightText(item.type, currentHighlightKeyword)}</p>` : "";
+        const hinmokuHtml = item.hinmoku ? `<p><b>品目：</b>${highlightText(item.hinmoku, currentHighlightKeyword)}</p>` : "";
+        const methodHtml = item.method ? `<p><b>出し方：</b>${highlightText(item.method, currentHighlightKeyword)}</p>` : "";
+        const carryHtml = item.carry ? `<p><b>搬入先：</b>${highlightText(item.carry, currentHighlightKeyword)}</p>` : "";
+
+        return `
+        <details class="result-card accordion-card">
+            <summary class="accordion-summary">
+                <div class="accordion-title-group">
+                    <span class="accordion-name">${nameHtml}</span>
+                    <span class="accordion-kubun">${kubunHtml}</span>
+                </div>
+                <span class="accordion-icon" aria-hidden="true">▼</span>
+            </summary>
+            <div class="accordion-body">
+                ${typeHtml}
+                ${hinmokuHtml}
+                ${methodHtml}
+                ${carryHtml}
+            </div>
+        </details>
+        `;
+    }).join("");
+  
+  
+        
+    const loadMoreHtml = total > displayLimit
+        ? `<div id="loadMoreSentinel" class="load-more">さらに表示中（${sliceItems.length} / ${total}件）</div>`
+        : "";
+
+    resultEl.innerHTML = cardsHtml + loadMoreHtml;
+    setupInfiniteScroll();
+    updateGoTopButtonVisibility();
 }
 
-// --------------------
-// 五十音ボタン検索
-// --------------------
+function setupInfiniteScroll() {
+    const sentinel = document.getElementById("loadMoreSentinel");
+    if (!sentinel || typeof IntersectionObserver === "undefined") return;
+
+    scrollObserver = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+            if (entry.isIntersecting && displayLimit < currentResults.length) {
+                displayLimit += 50;
+                renderResults();
+            }
+        });
+    }, { rootMargin: "200px" });
+
+    scrollObserver.observe(sentinel);
+}
+
+function filterByKana(kana, clickedBtn = null) {
+    currentKana = normalizeText(kana);
+    clearActiveButtons();
+    if (clickedBtn) {
+        clickedBtn.classList.add("active");
+    }
+    performSearch();
+}
 
 function setKana(kana) {
+    const clickedBtn = document.getElementById(`btn-${kana}`);
+    filterByKana(kana, clickedBtn);
+}
 
+
+
+
+function filterByKubun(kubun, clickedBtn = null) {
+    currentKubun = normalizeText(kubun);
     clearActiveButtons();
-
-    currentKana = kana;
-
-    // 以前の選択状態を解除
-
-    document
-        .querySelectorAll("#gojuon button")
-        .forEach(btn => {
-
-            btn.classList.remove(
-                "activeKana"
-            );
-
-        });
-
-
-
-    document
-        .getElementById("searchBox")
-        .value = kana;
-
-    const results =
-        garbageData
-            .filter(item => {
-
-                const yomi =
-                    item.yomi || "";
-
-                const kanaMap = {
-
-                    "あ": ["あ", "い", "う", "え", "お"],
-                    "か": ["か", "き", "く", "け", "こ"],
-                    "さ": ["さ", "し", "す", "せ", "そ"],
-                    "た": ["た", "ち", "つ", "て", "と"],
-                    "な": ["な", "に", "ぬ", "ね", "の"],
-                    "は": ["は", "ひ", "ふ", "へ", "ほ"],
-                    "ま": ["ま", "み", "む", "め", "も"],
-                    "や": ["や", "ゆ", "よ"],
-                    "ら": ["ら", "り", "る", "れ", "ろ"],
-                    "わ": ["わ", "を", "ん"]
-
-                };
-
-                return kanaMap[currentKana]
-                    .includes(yomi);
-
-
-
-
-
-
-
-
-            })
-
-
-
-            .sort((a, b) => {
-
-                const yomiA =
-                    a.yomi || a.name;
-
-                const yomiB =
-                    b.yomi || b.name;
-
-                return yomiA.localeCompare(
-                    yomiB,
-                    "ja"
-                );
-
-            });
-
-    document
-        .getElementById("resultCount")
-        .innerHTML =
-        `${kana}行：${results.length}件`;
-
-    currentResults = results;
-
-    displayResults(results);
-
-    // 今押したボタンだけ緑にする
-
-    const btn =
-        document.getElementById(
-            "btn-" + kana
-        );
-
-    if (btn) {
-
-        btn.classList.add(
-            "activeKana"
-        );
-
+    if (clickedBtn) {
+        clickedBtn.classList.add("active");
     }
-
+    performSearch();
 }
-
-
 
 // --------------------
-// 結果表示共通処理
+// 画面リセット・フィルタークリア
 // --------------------
-
-function displayResults(results) {
-
-    let html = "";
-
-    results
-        .slice(0, displayLimit)
-        .forEach(item => {
-
-
-
-
-
-
-            let colorClass = "moeru";
-
-            if (
-                item.kubun &&
-                item.kubun.includes("燃えない")
-            ) {
-                colorClass = "moenai";
-            }
-            else if (
-                item.kubun &&
-                item.kubun.includes("資源")
-            ) {
-                colorClass = "shigen";
-            }
-            else if (
-                item.kubun &&
-                item.kubun.includes("粗大")
-            ) {
-                colorClass = "sodai";
-            }
-
-            html += `
-<div class="card">
-
-    <div
-    class="cardTitle"
-    onclick="toggleCard(this)">
-
-
-
-
-
-
-
-        ▶ ${item.name}
-
-    </div>
-
-    <div class="cardBody">
-
-
-
-        <div class="badge ${colorClass}">
-            ${item.kubun}
-        </div>
-
-        <div class="info">
-            <span class="label">
-            種類
-            </span>
-            
-            ${item.type}
-        </div>
-
-        <div class="info">
-            <span class="label">
-            区分品目
-            </span>
-            
-            ${item.hinmoku}
-        </div>
-
-        <div class="info">
-            <span class="label">
-            出し方
-            </span>
-            
-            ${item.method}
-        </div>
-
-        <div class="info">
-            <span class="label">
-            持込先
-            </span>
-            
-            ${item.carry}
-        </div>
-
-    </div>
-
-</div>
-
-`;
-
-
-
-
-
-
-
-
-        });
-
-    if (
-        results.length === 0
-    ) {
-
-        html = `
-
-        <div class="card">
-
-            該当する品目がありません
-
-        </div>
-
-        `;
-
-    }
-
-    if (results.length > displayLimit) {
-
-        html += `
-
-    <div style="text-align:center;margin-top:20px;">
-
-        <button
-        onclick="showMore()">
-
-        もっと見る
-
-        </button>
-
-    </div>
-
-    `;
-
-    }
-
-
-
-    document
-        .getElementById("result")
-        .innerHTML = html;
-
-}
-
-
-function filterKubun(kubun) {
-
-    currentKubun = kubun;
-
-    let results = garbageData;
-
-    // 五十音フィルター
-
-    if (currentKana !== "") {
-
-        const kanaMap = {
-
-            "あ": ["あ", "い", "う", "え", "お"],
-
-            "か": ["か", "き", "く", "け", "こ"],
-
-            "さ": ["さ", "し", "す", "せ", "そ"],
-
-            "た": ["た", "ち", "つ", "て", "と"],
-
-            "な": ["な", "に", "ぬ", "ね", "の"],
-
-            "は": ["は", "ひ", "ふ", "へ", "ほ"],
-
-            "ま": ["ま", "み", "む", "め", "も"],
-
-            "や": ["や", "ゆ", "よ"],
-
-            "ら": ["ら", "り", "る", "れ", "ろ"],
-
-            "わ": ["わ", "を", "ん"]
-
-        };
-
-        results =
-            results.filter(item => {
-
-                const yomi =
-                    item.yomi || "";
-
-                return kanaMap[currentKana]
-                    .includes(yomi);
-
-            });
-
-    }
-
-
-
-
-    // 区分フィルター
-
-    if (kubun !== "") {
-
-        results =
-            results.filter(item => {
-
-                return (
-                    item.kubun === kubun
-                );
-
-            });
-
-    }
-
-    results.sort((a, b) => {
-
-        const yomiA =
-            a.yomi || a.name;
-
-        const yomiB =
-            b.yomi || b.name;
-
-        return yomiA.localeCompare(
-            yomiB,
-            "ja"
-        );
-
-    });
-
-    let title = "";
-
-    if (currentKana !== "") {
-
-        title +=
-            currentKana + "行 ";
-
-    }
-
-    if (kubun !== "") {
-
-        title += kubun;
-
-    }
-    else {
-
-        title += "全区分";
-
-    }
-
-    document
-        .getElementById("resultCount")
-        .innerHTML =
-        `${title}：${results.length}件`;
-
-    currentResults = results;
-
-    displayResults(results);
-
-    // フィルターボタンの選択表示
-
-    document
-        .querySelectorAll(
-            "#filterButtons button"
-        )
-        .forEach(btn => {
-
-            btn.classList.remove(
-                "activeFilter"
-            );
-
-        });
-
-    let filterId = "btn-all";
-
-    if (kubun === "燃えるごみ") {
-        filterId = "btn-burn";
-    }
-    else if (kubun === "燃えないごみ") {
-        filterId = "btn-nonburn";
-    }
-    else if (kubun === "資源物") {
-        filterId = "btn-resource";
-    }
-    else if (kubun === "粗大ごみ") {
-        filterId = "btn-bulky";
-    }
-
-    document
-        .getElementById(filterId)
-        .classList.add(
-            "activeFilter"
-        );
-
-}
-
-
-
-
-
-
-
-
-function updateGojuonCounts() {
-
-    const kanaList = [
-        "あ", "か", "さ", "た", "な",
-        "は", "ま", "や", "ら", "わ"
-    ];
-
-    kanaList.forEach(kana => {
-
-        const kanaMap = {
-
-            "あ": ["あ", "い", "う", "え", "お"],
-
-            "か": ["か", "き", "く", "け", "こ"],
-
-            "さ": ["さ", "し", "す", "せ", "そ"],
-
-            "た": ["た", "ち", "つ", "て", "と"],
-
-            "な": ["な", "に", "ぬ", "ね", "の"],
-
-            "は": ["は", "ひ", "ふ", "へ", "ほ"],
-
-            "ま": ["ま", "み", "む", "め", "も"],
-
-            "や": ["や", "ゆ", "よ"],
-
-            "ら": ["ら", "り", "る", "れ", "ろ"],
-
-            "わ": ["わ", "を", "ん"]
-
-        };
-
-        const count = garbageData.filter(item => {
-
-            const yomi =
-                item.yomi || "";
-
-            return kanaMap[kana].includes(yomi);
-
-        }).length;
-
-
-
-
-        const btn =
-            document.getElementById(
-                "btn-" + kana
-            );
-
-        if (btn) {
-
-            btn.innerHTML =
-                `${kana}行<br>(${count})`;
-
+function resetPreviewAndCamera() {
+    const previewEl = document.getElementById("preview");
+    if (previewEl) {
+        if (previewEl.dataset.objectUrl) {
+            URL.revokeObjectURL(previewEl.dataset.objectUrl);
+            delete previewEl.dataset.objectUrl;
         }
+        previewEl.src = "";
+        previewEl.style.display = "none";
+    }
 
-    });
+    const cameraInputEl = document.getElementById("cameraInput");
+    if (cameraInputEl) {
+        cameraInputEl.value = "";
+    }
 
+    const aiButton = document.getElementById("aiButton");
+    if (aiButton) {
+        aiButton.disabled = false;
+    }
 }
 
-function clearActiveButtons() {
+function resetDisplayStateOnly() {
+    clearTimeout(historySaveTimer);
+    historySaveTimer = null;
 
-    document
-        .querySelectorAll("#gojuon button")
-        .forEach(btn => {
+    if (scrollObserver) {
+        scrollObserver.disconnect();
+        scrollObserver = null;
+    }
 
-            btn.classList.remove(
-                "activeKana"
-            );
+    displayLimit = 50;
+    currentKana = "";
+    currentKubun = "";
+    currentHighlightKeyword = "";
+    currentResults = [];
 
-        });
+    const searchBox = document.getElementById("searchBox");
+    if (searchBox) {
+        searchBox.value = "";
+        updateClearSearchButton();
+    }
 
-    document
-        .querySelectorAll(
-            "#filterButtons button"
-        )
-        .forEach(btn => {
+    const resultCountEl = document.getElementById("resultCount");
+    if (resultCountEl) {
+        resultCountEl.innerHTML = "";
+    }
 
-            btn.classList.remove(
-                "activeFilter"
-            );
+    const resultEl = document.getElementById("result");
+    if (resultEl) {
+        resultEl.innerHTML = "";
+    }
 
-        });
+    const aiResultEl = document.getElementById("aiResult");
+    if (aiResultEl) {
+        if (model) {
+            aiResultEl.innerHTML = "AI準備完了";
+        } else if (!navigator.onLine) {
+            showOfflineAiNotice(aiResultEl);
+        } else {
+            aiResultEl.innerHTML = "";
+        }
+    }
 
+    const aiKubunEl = document.getElementById("aiKubun");
+    if (aiKubunEl) {
+        aiKubunEl.innerHTML = "";
+    }
+
+    resetPreviewAndCamera();
+    clearActiveButtons();
+    updateGoTopButtonVisibility();
+}
+
+function clearHistory() {
+    try {
+        searchHistory = [];
+        removeStoredSearchHistory();
+        updateHistory();
+        resetDisplayStateOnly();
+    } finally {
+        isResettingScreen = false;
+    }
 }
 
 function clearFilter() {
-
-    displayLimit = 50;
-
-    currentKana = "";
-    currentKubun = "";
-
-    // 検索欄クリア
-    document.getElementById("searchBox").value = "";
-
-    // 件数クリア
-    document.getElementById("resultCount").innerHTML = "";
-
-    // AI結果クリア
-    document.getElementById("aiResult").innerHTML = "";
-    document.getElementById("aiKubun").innerHTML = "";
-
-    // 画像クリア
-    document.getElementById("preview").src = "";
-    document.getElementById("preview").style.display = "none";
-
-    // ファイル選択クリア
-    document.getElementById("cameraInput").value = "";
-
-    // 五十音選択解除
-    document
-        .querySelectorAll("#gojuon button")
-        .forEach(btn => {
-            btn.classList.remove("activeKana");
-        });
-
-    // 区分選択解除
-    document
-        .querySelectorAll("#filterButtons button")
-        .forEach(btn => {
-            btn.classList.remove("activeFilter");
-        });
-
-    // 検索結果クリア
-    displayResults([]);
+    resetDisplayStateOnly();
 }
 
-
-
-document
-    .getElementById("searchBox")
-    .value = "";
-
-document
-    .getElementById("resultCount")
-    .innerHTML = "";
-
-document
-    .querySelectorAll("#gojuon button")
-    .forEach(btn => {
-
-        btn.classList.remove(
-            "activeKana"
-        );
-
+function clearActiveButtons() {
+    document.querySelectorAll(".active").forEach((btn) => {
+        btn.classList.remove("active");
     });
-
-document
-    .querySelectorAll(
-        "#filterButtons button"
-    )
-    .forEach(btn => {
-
-        btn.classList.remove(
-            "activeFilter"
-        );
-
-    });
-
-const results =
-    [...garbageData]
-        .sort((a, b) => {
-
-            const yomiA =
-                a.yomi || a.name;
-
-            const yomiB =
-                b.yomi || b.name;
-
-            return yomiA.localeCompare(
-                yomiB,
-                "ja"
-            );
-
-        });
-
-displayResults(results);
-
-
-
-function showMore() {
-
-    displayLimit += 50;
-
-    displayResults(
-        currentResults
-    );
-
 }
 
+function updateClearSearchButton() {
+    const searchBox = document.getElementById("searchBox");
+    const clearBtn = document.getElementById("clearSearchBtn");
+    if (!searchBox || !clearBtn) return;
 
-function goTop() {
+    clearBtn.style.display = searchBox.value.trim() !== "" ? "inline-flex" : "none";
+}
 
-    const resultArea =
-        document.getElementById("result");
+function clearSearchInput() {
+    clearTimeout(historySaveTimer);
+    historySaveTimer = null;
 
-    if (resultArea) {
-        resultArea.scrollIntoView({
-            behavior: "smooth"
-        });
+    const searchBox = document.getElementById("searchBox");
+    if (searchBox) {
+        searchBox.value = "";
+        updateClearSearchButton();
+        performSearch();
+        searchBox.focus();
+    }
+}
+
+function updateGoTopButtonVisibility() {
+    const goTopBtn = document.getElementById("goTopBtn");
+    if (!goTopBtn) return;
+
+    goTopBtn.style.display = window.scrollY > 300 ? "block" : "none";
+}
+
+function scrollToTop() {
+    window.scrollTo({
+        top: 0,
+        behavior: "smooth"
+    });
+}
+
+// --------------------
+// AI画像判定
+// --------------------
+async function analyzeImage() {
+    const preview = document.getElementById("preview");
+    const aiButton = document.getElementById("aiButton");
+    const aiResultEl = document.getElementById("aiResult");
+    const aiKubunEl = document.getElementById("aiKubun");
+
+    if (!preview || !preview.src || preview.style.display === "none") {
+        if (aiResultEl) {
+            aiResultEl.innerHTML = !navigator.onLine && !model
+                ? getOfflineAiGuideMessage()
+                : "先に「カメラで撮る・選ぶ」から写真を選択してください。";
+        }
+        return;
     }
 
-}
-
-
-
-
-
-    function toggleCard(title) {
-
-        const body =
-            title.nextElementSibling;
-
-        // 他を閉じる
-
-        document
-            .querySelectorAll(".cardBody")
-            .forEach(item => {
-
-                if (item !== body) {
-
-                    item.classList.remove(
-                        "open"
-                    );
-
-                }
-
-            });
-
-        document
-            .querySelectorAll(".cardTitle")
-            .forEach(item => {
-
-                item.innerHTML =
-                    item.innerHTML
-                        .replace("▼", "▶");
-
-            });
-
-        // 開閉
-
-        if (
-            body.classList.contains(
-                "open"
-            )
-        ) {
-
-            body.classList.remove(
-                "open"
-            );
-
-            title.innerHTML =
-                title.innerHTML
-                    .replace("▼", "▶");
-
-        }
-        else {
-
-            body.classList.add(
-                "open"
-            );
-
-            title.innerHTML =
-                title.innerHTML
-                    .replace("▶", "▼");
-
-        }
-
+    if (!navigator.onLine && !model) {
+        showOfflineAiNotice(aiResultEl);
+        return;
     }
 
+    if (!model) {
+        if (aiResultEl) {
+            aiResultEl.innerHTML = "AIモデル読込中です。少し待ってからもう一度押してください。";
+        }
+        return;
+    }
 
+    if (aiButton && aiButton.disabled) {
+        return;
+    }
 
+    if (aiButton) {
+        aiButton.disabled = true;
+    }
 
+    if (aiResultEl) {
+        aiResultEl.innerHTML = "⏳ AI解析中...";
+    }
 
-    document.addEventListener("DOMContentLoaded", () => {
+    if (aiKubunEl) {
+        aiKubunEl.innerHTML = "";
+    }
 
-        const cameraInput =
-            document.getElementById("cameraInput");
-
-        const preview =
-            document.getElementById("preview");
-
-        if (!cameraInput || !preview) {
-            console.log("cameraInput または preview が見つかりません");
+    try {
+        const predictions = await model.classify(preview);
+        if (!predictions || predictions.length === 0) {
+            if (aiResultEl) {
+                aiResultEl.innerHTML = "判定できませんでした。別の角度や明るい場所で試してください。";
+            }
             return;
         }
-
-        cameraInput.addEventListener("change", (e) => {
-
-            const file = e.target.files[0];
-
-            if (!file) return;
-
-            preview.src =
-                URL.createObjectURL(file);
-
-            preview.style.display = "block";
-        });
-
-    });
-
-
-
-    /* 一番最後に追加 */
-    document.addEventListener("DOMContentLoaded", () => {
-        loadModel();
-    });
-
-    async function analyzeImage() {
-
-
-
-        const preview =
-            document.getElementById("preview");
-
-
-
-
-
-        if (!preview.src) {
-
-
-            return;
-        }
-
-
-
-
-
-        const predictions =
-            await model.classify(preview);
-
-
-
-
-
-
 
         const itemMap = {
-
-
-
-            // =====================
-            // アルミ缶へ統合
-            // =====================
-
             "beer can": "アルミ缶",
             "aluminum can": "アルミ缶",
             "soda can": "アルミ缶",
             "drink can": "アルミ缶",
-
             "oil filter": "アルミ缶",
             "fuel filter": "アルミ缶",
             "air filter": "アルミ缶",
             "cartridge": "アルミ缶",
-
             "metal cylinder": "アルミ缶",
             "cylinder": "アルミ缶",
-
             "measuring cup": "アルミ缶",
             "beaker": "アルミ缶",
-
-            // =====================
-            // スチール缶
-            // =====================
-
             "tin can": "スチール缶",
             "steel can": "スチール缶",
             "metal can": "スチール缶",
-
-            // =====================
-            // ペットボトルへ統合
-            // =====================
-
             "water bottle": "ペットボトル",
             "plastic bottle": "ペットボトル",
             "sports bottle": "ペットボトル",
             "drink bottle": "ペットボトル",
-
             "water jug": "ペットボトル",
             "jug": "ペットボトル",
             "pitcher": "ペットボトル",
             "carafe": "ペットボトル",
-
             "thermos": "ペットボトル",
             "vacuum bottle": "ペットボトル",
             "flask": "ペットボトル",
-
-            // =====================
-            // ガラスびんへ統合
-            // =====================
-
             "beer bottle": "びん",
             "wine bottle": "びん",
             "medicine bottle": "びん",
             "perfume bottle": "びん",
-
             "glass bottle": "びん",
             "milk bottle": "びん",
             "juice bottle": "びん",
-
             "jar": "びん",
             "glass jar": "びん",
-
-            // =====================
-            // 紙類へ統合
-            // =====================
-
             "newspaper": "新聞紙",
-
             "magazine": "雑誌",
             "comic book": "雑誌",
-
             "book": "本",
             "textbook": "本",
             "notebook": "本",
-
             "envelope": "紙類",
             "document": "紙類",
             "folder": "紙類",
-
             "paper bag": "紙袋",
-
             "cardboard": "段ボール",
-
             "carton": "紙パック",
-
-            // =====================
-            // プラ容器へ統合
-            // =====================
-
             "plastic container": "プラ容器",
             "food container": "プラ容器",
             "storage container": "プラ容器",
-
             "plastic tray": "食品トレー",
             "food tray": "食品トレー",
-
             "plastic cup": "プラカップ",
-
             "plastic lid": "プラふた",
-
             "plastic wrap": "ラップ",
-
-            // =====================
-            // コップ類
-            // =====================
-
             "coffee mug": "マグカップ",
             "mug": "マグカップ",
-
             "cup": "コップ",
             "drinking glass": "コップ",
-
             "glass": "ガラスコップ",
-
             "wine glass": "ワイングラス",
-
-            // =====================
-            // 家電
-            // =====================
-
             "television": "テレビ",
             "radio": "ラジオ",
-
             "speaker": "スピーカー",
-
             "headphone": "ヘッドホン",
             "earphone": "イヤホン",
-
             "laptop": "ノートパソコン",
-
             "computer": "パソコン",
             "desktop computer": "パソコン",
-
             "monitor": "モニター",
             "display": "モニター",
             "screen": "モニター",
-
             "printer": "プリンター",
-
             "keyboard": "キーボード",
             "mouse": "マウス",
-
             "scanner": "スキャナー",
-
             "cellular telephone": "携帯電話",
             "mobile phone": "携帯電話",
             "smartphone": "スマートフォン",
-
             "telephone": "電話機",
-
             "camera": "カメラ",
             "digital camera": "カメラ",
-
-            // =====================
-            // 調理器具
-            // =====================
-
             "frying pan": "フライパン",
             "pan": "フライパン",
-
             "pot": "鍋",
             "saucepan": "鍋",
-
             "kettle": "やかん",
-
             "teapot": "急須",
-
             "tray": "トレー",
-
             "cutting board": "まな板",
-
-            // =====================
-            // 家具
-            // =====================
-
             "chair": "椅子",
             "office chair": "椅子",
-
             "table": "テーブル",
-
             "desk": "机",
-
             "cabinet": "収納棚",
-
             "shelf": "棚",
-
             "bookcase": "本棚",
-
             "drawer": "引き出し",
-
-            // =====================
-            // 日用品
-            // =====================
-
             "umbrella": "傘",
-
             "backpack": "リュック",
-
             "handbag": "バッグ",
-
             "wallet": "財布",
-
             "suitcase": "スーツケース",
-
             "basket": "かご",
-
             "box": "箱",
-
             "clock": "時計",
-
             "watch": "腕時計",
-
             "mirror": "鏡",
-
-            "toy": "おもちゃ",
-
-
-            "coffee mug": "カップ",
-            "mug": "カップ",
-
-            "coffee mug": "ガラスコップ",
-            "mug": "ガラスコップ",
-
-
-
-
-
+            "toy": "おもちゃ"
         };
 
-        const result =
-            predictions[0].className
-                .split(",")[0]
-                .trim();
-
+        const result = predictions[0].className.split(",")[0].trim();
         let finalResult = result;
+        const topLabels = predictions.map(p => p.className.toLowerCase());
 
-        const topLabels =
-            predictions.map(p =>
-                p.className.toLowerCase()
-            );
-
-        // 缶優先
         if (
             topLabels.some(label =>
                 label.includes("beer can") ||
@@ -1368,10 +687,7 @@ function goTop() {
             )
         ) {
             finalResult = "beer can";
-        }
-
-        // ペットボトル優先
-        else if (
+        } else if (
             topLabels.some(label =>
                 label.includes("water bottle") ||
                 label.includes("plastic bottle") ||
@@ -1380,10 +696,7 @@ function goTop() {
             )
         ) {
             finalResult = "water bottle";
-        }
-
-        // びん優先
-        else if (
+        } else if (
             topLabels.some(label =>
                 label.includes("beer bottle") ||
                 label.includes("wine bottle") ||
@@ -1393,249 +706,177 @@ function goTop() {
             finalResult = "beer bottle";
         }
 
+        const jpName = itemMap[finalResult] || finalResult;
 
-        const jpName =
-            itemMap[finalResult] || finalResult;
+        if (aiResultEl) {
+            aiResultEl.innerHTML = "AI判定：" + jpName;
+        }
 
-        document
-            .getElementById("aiResult")
-            .innerHTML =
-            "AI判定：" + jpName;
-
-
-        /* AIおすすめ表示 */
-        const exact =
-            garbageData.find(
-                item => item.name === jpName
-            );
-
+        const exact = garbageData.find(item => normalizeText(item.name) === normalizeText(jpName));
 
         if (exact) {
-
-            let top5Html =
-
-                "<h3>🔍 AI候補</h3>";
-
+            let top5Html = "<h3>🔍 AI候補</h3>";
             const displayedNames = [];
 
-            predictions.forEach((p, index) => {
-
-                const enName =
-                    p.className.split(",")[0].trim();
-
-
-
-                const jpCandidate =
-                    itemMap[enName] || enName;
+            predictions.forEach((p) => {
+                const enName = p.className.split(",")[0].trim();
+                const jpCandidate = itemMap[enName] || enName;
 
                 if (displayedNames.includes(jpCandidate)) {
                     return;
                 }
 
                 displayedNames.push(jpCandidate);
-
-                const rank =
-                    displayedNames.length;
-
-
-
-
-
-                const percent =
-                    Math.round(p.probability * 100);
+                const rank = displayedNames.length;
+                const percent = Math.round(p.probability * 100);
+                const escapedCandidate = escapeHtml(jpCandidate);
 
                 top5Html += `
 <button
+  type="button"
   class="aiCandidateBtn"
-  onclick="selectAIItem('${jpCandidate}')">
-
+  onclick="selectAIItem('${escapedCandidate}')">
   ${rank}位：
-  ${jpCandidate}
+  ${escapedCandidate}
   (${percent}%)
-  
-  
 </button><br>
 `;
+            });
 
-            });   // ←これを追加
-
-
-
-            document
-                .getElementById("aiKubun")
-                .innerHTML = `
+            if (aiKubunEl) {
+                aiKubunEl.innerHTML = `
       <div class="aiRecommend">
-
         <h3>✅ AIおすすめ</h3>
-
-        <p><b>品目：</b>${exact.name}</p>
-
-        <p><b>区分：</b>${exact.kubun}</p>
-
-        <p><b>出し方：</b>${exact.method}</p>
-
+        <p><b>品目：</b>${formatDisplayText(exact.name)}</p>
+        <p><b>区分：</b>${formatDisplayText(exact.kubun)}</p>
+        <p><b>出し方：</b>${formatDisplayText(exact.method)}</p>
         <hr>
-
         ${top5Html}
-
       </div>
     `;
+            }
 
-            document
-                .getElementById("aiResult")
-                .scrollIntoView({
-                    behavior: "smooth"
-                });
-
-
-
-
-        }
-        else {
-
-            document
-                .getElementById("aiKubun")
-                .innerHTML = "";
-
-        }
-
-
-
-
-
-        document
-            .getElementById("searchBox")
-            .value =
-            jpName;
-
-        document
-            .getElementById("searchBox")
-            .dispatchEvent(
-                new Event("input")
-            );
-
-    }
-
-    function selectAIItem(name) {
-
-
-
-        // AI候補名 → ごみデータ名へ変換
-        const aliasMap = {
-
-            "マグカップ": "カップ",
-            "ビーカー": "カップ",
-            "ガラスコップ": "カップ",
-            "ワイングラス": "カップ",
-
-
-            "ワイングラス": "コップ",
-
-            "給水ポット": "ポット",
-            "やかん": "ポット",
-
-            "アルミ缶": "缶",
-            "スチール缶": "缶",
-
-            "スマートフォン": "携帯電話",
-            "ノートパソコン": "パソコン",
-
-            "漫画本": "雑誌"
-        };
-
-
-
-
-
-        const searchName =
-            aliasMap[name] || name;
-
-        document
-            .getElementById("searchBox")
-            .value = searchName;
-
-        document
-            .getElementById("searchBox")
-            .dispatchEvent(
-                new Event("input")
-            );
-
-
-
-        const hitList =
-            garbageData.filter(
-                item =>
-                    item.name.includes(searchName) ||
-                    searchName.includes(item.name)
-            );
-
-        console.log(
-            garbageData.filter(
-                item =>
-                    JSON.stringify(item)
-                        .includes("マグカップ")
-            )
-        );
-
-
-        // ↓ここから追加
-        const glassList =
-            garbageData.filter(
-                item =>
-                    item.name.includes("ガラス")
-            );
-
-        console.table(glassList);
-        // ↑ここまで追加
-
-
-        if (hitList.length > 0) {
-
-
-        }
-
-        const exact =
-            garbageData.find(
-                item =>
-                    item.name.includes(searchName) ||
-                    searchName.includes(item.name)
-            );
-
-
-        if (hitList.length > 0) {
-
-
-        }
-
-        if (exact) {
-
-            document
-                .getElementById("aiResult")
-                .innerHTML =
-                "AI判定：" + exact.name;
-
-            document
-                .getElementById("aiKubun")
-                .innerHTML = `
-      <div class="aiRecommend">
-        <h3>✅ AIおすすめ</h3>
-        <p><b>品目：</b>${exact.name}</p>
-        <p><b>区分：</b>${exact.kubun}</p>
-        <p><b>出し方：</b>${exact.method}</p>
-      </div>
-    `;
-
-            const resultArea =
-                document.getElementById("result");
-
-            if (resultArea) {
-                resultArea.scrollIntoView({
+            if (aiResultEl) {
+                aiResultEl.scrollIntoView({
                     behavior: "smooth"
                 });
             }
-
-        } else {
-
+        } else if (aiKubunEl) {
+            aiKubunEl.innerHTML = "";
         }
 
+        const searchBox = document.getElementById("searchBox");
+        if (searchBox) {
+            searchBox.value = jpName;
+            updateClearSearchButton();
+            performSearch();
+        }
+
+        clearTimeout(historySaveTimer);
+        recordSearchHistory(exact ? exact.name : jpName);
+    } catch (err) {
+        console.error("AI判定エラー:", err);
+        if (aiResultEl) {
+            aiResultEl.innerHTML = !navigator.onLine && !model
+                ? getOfflineAiGuideMessage()
+                : "AI判定中にエラーが発生しました。もう一度お試しください。";
+        }
+    } finally {
+        if (aiButton) {
+            aiButton.disabled = false;
+        }
     }
+}
+
+function selectAIItem(name) {
+    const searchBox = document.getElementById("searchBox");
+    if (!searchBox) return;
+
+    searchBox.value = name;
+    updateClearSearchButton();
+    performSearch();
+    recordSearchHistory(name);
+}
+
+// --------------------
+// 初期化・イベント登録
+// --------------------
+document.addEventListener("DOMContentLoaded", async () => {
+    searchHistory = loadSearchHistory();
+    updateHistory();
+    updateClearSearchButton();
+    updateGoTopButtonVisibility();
+
+    window.addEventListener("scroll", updateGoTopButtonVisibility, { passive: true });
+
+    const searchBoxEl = document.getElementById("searchBox");
+    if (searchBoxEl) {
+        searchBoxEl.addEventListener("input", () => {
+            updateClearSearchButton();
+            performSearch();
+
+            clearTimeout(historySaveTimer);
+            historySaveTimer = setTimeout(() => {
+                if (!isResettingScreen) {
+                    recordSearchHistory(searchBoxEl.value);
+                }
+            }, 800);
+        });
+
+        searchBoxEl.addEventListener("blur", () => {
+            clearTimeout(historySaveTimer);
+            if (isResettingScreen) return;
+            recordSearchHistory(searchBoxEl.value);
+        });
+    }
+
+    document.querySelectorAll("[data-kana]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            filterByKana(btn.dataset.kana, btn);
+        });
+    });
+
+    const cameraInput = document.getElementById("cameraInput");
+    const preview = document.getElementById("preview");
+
+    if (cameraInput && preview) {
+        cameraInput.addEventListener("change", (e) => {
+            const file = e.target.files && e.target.files[0];
+            if (!file) return;
+
+            if (preview.dataset.objectUrl) {
+                URL.revokeObjectURL(preview.dataset.objectUrl);
+            }
+
+            const objectUrl = URL.createObjectURL(file);
+            preview.dataset.objectUrl = objectUrl;
+            preview.src = objectUrl;
+            preview.style.display = "block";
+
+            const aiResultEl = document.getElementById("aiResult");
+            if (aiResultEl) {
+                if (model) {
+                    aiResultEl.innerHTML = "写真を読み込みました。「AI判定」を押してください";
+                } else if (!navigator.onLine) {
+                    showOfflineAiNotice(aiResultEl);
+                } else {
+                    aiResultEl.innerHTML = "AIモデル読込中...";
+                }
+            }
+
+            const aiKubunEl = document.getElementById("aiKubun");
+            if (aiKubunEl) {
+                aiKubunEl.innerHTML = "";
+            }
+        });
+    }
+
+    window.addEventListener("online", () => {
+        if (!model) {
+            loadModel();
+        }
+    });
+
+    await loadGarbageData();
+    loadModel();
+});

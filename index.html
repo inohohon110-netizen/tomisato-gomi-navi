@@ -3,6 +3,9 @@
 
 <head>
 
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+
 <meta charset="UTF-8">
 <meta name="viewport"
 content="width=device-width, initial-scale=1">
@@ -12,21 +15,45 @@ content="width=device-width, initial-scale=1">
 <link rel="stylesheet"
 href="style.css">
 
+<!-- PWA / ホーム画面追加用設定 -->
+<link rel="manifest" href="./manifest.json">
+<meta name="theme-color" content="#2e7d32">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="富里区ごみナビ">
+<link rel="apple-touch-icon" href="./icons/icon-192.png">
+
 </head>
 
- <body>
+<body>
 
-  <h1>🗑 富里区ごみナビ</h1>  
+<!-- 更新通知バナー -->
+<div id="updateBanner" class="update-banner" hidden>
+  <span id="updateBannerText">新しい更新があります</span>
+  <button id="reloadUpdateBtn" type="button">更新</button>
+  <button id="dismissUpdateBtn" type="button" aria-label="閉じる">✕</button>
+</div>
 
- 
-<input
-id="searchBox"
-type="text"
-placeholder="品目名を入力">
+<h1>🗑 富里区ごみナビ</h1>
 
+<!-- 検索ボックス＋ワンタップクリアボタン -->
+<div class="search-box-wrap">
+  <input
+    id="searchBox"
+    type="text"
+    placeholder="品目名を入力"
+    autocomplete="off">
+  <button
+    id="clearSearchBtn"
+    type="button"
+    class="clear-search-btn"
+    aria-label="検索文字をクリア"
+    onclick="clearSearchInput()">
+    ✕
+  </button>
+</div>
 
 <div id="searchHistory"></div>
-
 
 <!-- AI判定結果 -->
 
@@ -38,125 +65,110 @@ placeholder="品目名を入力">
 
 <div id="gojuon">
 
-
- <button id="btn-あ" onclick="setKana('あ')">あ</button>
+<button id="btn-あ" onclick="setKana('あ')">あ</button>
 <button id="btn-か" onclick="setKana('か')">か</button>
 <button id="btn-さ" onclick="setKana('さ')">さ</button>
 
 <button id="btn-た" onclick="setKana('た')">た</button>
 <button id="btn-な" onclick="setKana('な')">な</button>
- 
+
 <button id="btn-は" onclick="setKana('は')">は</button>
 <button id="btn-ま" onclick="setKana('ま')">ま</button>
 <button id="btn-や" onclick="setKana('や')">や</button>
 <button id="btn-ら" onclick="setKana('ら')">ら</button>
 <button id="btn-わ" onclick="setKana('わ')">わ</button>
- 
+
 </div>
- 
+
 <!-- フィルター -->
- 
+
 <div id="filterButtons">
- 
+
 <button
 id="btn-clear"
 onclick="clearFilter()">
 クリア
-
-
 </button>
- 
+
 <button
 id="btn-all"
 class="allBtn"
 onclick="filterKubun('')">
 全部
 </button>
- 
+
 <button
 id="btn-burn"
 class="burnBtn"
 onclick="filterKubun('燃えるごみ')">
 燃える
 </button>
- 
+
 <button
 id="btn-nonburn"
 class="nonBurnBtn"
 onclick="filterKubun('燃えないごみ')">
 燃えない
 </button>
- 
+
 <button
 id="btn-resource"
 class="resourceBtn"
 onclick="filterKubun('資源物')">
 資源物
 </button>
- 
+
 <button
 id="btn-bulky"
 class="bulkyBtn"
 onclick="filterKubun('粗大ごみ')">
 粗大
 </button>
- 
+
 </div>
-
-
 
 <div class="aiArea">
 
   <h3>📷 AIごみ判定</h3>
 
-  <input
-    type="file"
-    id="cameraInput"
-    accept="image/*"
-    capture="environment"
-  >
-
-  <br><br>
+  <div class="camera-controls">
+    <label for="cameraInput" class="camera-btn">📷 カメラで撮る・選ぶ</label>
+    <input
+      type="file"
+      id="cameraInput"
+      accept="image/*"
+      capture="environment"
+      class="camera-input-hidden"
+    >
+    <button
+      type="button"
+      id="aiButton"
+      onclick="analyzeImage()"
+    >
+      🤖 AI判定
+    </button>
+  </div>
 
   <img
     id="preview"
-    style="max-width:250px; display:none;"
+    style="display:none;"
   >
-
-  <br><br>
-
-  <button
-    id="aiButton"
-    onclick="analyzeImage()"
-  >
-    AI判定
-  </button>
-
-
 
 </div>
 
-
- 
 <div id="count"></div>
- 
+
 <div id="resultCount"></div>
- 
 
 <!-- 写真判定 -->
 
 <div id="photoSearch">
 
- 
-
 <br><br>
-
 
 </div>
 
-
 <div id="result"></div>
-
 
 <div id="notice">
 
@@ -189,6 +201,16 @@ onclick="goTop()">
 ↑ TOP
 </button>
 
+<!-- スクロール時に画面右下へ固定表示される「先頭へ戻る」ボタン -->
+<button
+  id="goTopBtn"
+  type="button"
+  class="go-top-btn"
+  aria-label="先頭へ戻る"
+  onclick="scrollToTopPage()">
+  ▲ 先頭へ
+</button>
+
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
 
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet"></script>
@@ -197,4 +219,3 @@ onclick="goTop()">
 
 </body>
 </html>
-

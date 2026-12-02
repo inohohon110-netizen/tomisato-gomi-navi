@@ -1,0 +1,20 @@
+{
+  "name": "富里区ごみナビ",
+  "short_name": "ごみ分別",
+  "description": "品目検索・五十音・区分・カメラ判定でごみ分別をすぐ確認できるアプリ",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4f6f8",
+  "theme_color": "#2e7d32",
+  "lang": "ja",
+  "icons": [
+    {
+      "src": "./icons/icon-192.jpg",
+      "sizes": "192x192",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}
