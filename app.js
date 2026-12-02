@@ -289,8 +289,8 @@ function renderResults() {
     }
 
     const sliceItems = currentResults.slice(0, displayLimit);
-  
-  const cardsHtml = sliceItems.map((item) => {
+   
+const cardsHtml = sliceItems.map((item) => {
         const nameHtml = highlightText(item.name, currentHighlightKeyword);
         const kubunHtml = highlightText(item.kubun, currentHighlightKeyword);
         const typeHtml = item.type ? `<p><b>種類：</b>${highlightText(item.type, currentHighlightKeyword)}</p>` : "";
@@ -316,9 +316,7 @@ function renderResults() {
         </details>
         `;
     }).join("");
-  
-  
-        
+
     const loadMoreHtml = total > displayLimit
         ? `<div id="loadMoreSentinel" class="load-more">さらに表示中（${sliceItems.length} / ${total}件）</div>`
         : "";
@@ -358,9 +356,6 @@ function setKana(kana) {
     filterByKana(kana, clickedBtn);
 }
 
-
-
-
 function filterByKubun(kubun, clickedBtn = null) {
     currentKubun = normalizeText(kubun);
     clearActiveButtons();
@@ -369,6 +364,20 @@ function filterByKubun(kubun, clickedBtn = null) {
     }
     performSearch();
 }
+
+function filterKubun(kubun) {
+    const idMap = {
+        "": "btn-all",
+        "燃えるごみ": "btn-burn",
+        "燃えないごみ": "btn-nonburn",
+        "資源物": "btn-resource",
+        "粗大ごみ": "btn-bulky"
+    };
+    const btnId = idMap[kubun] || null;
+    const clickedBtn = btnId ? document.getElementById(btnId) : null;
+    filterByKubun(kubun, clickedBtn);
+}
+
 
 // --------------------
 // 画面リセット・フィルタークリア
