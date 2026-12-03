@@ -202,7 +202,7 @@ async function loadModel() {
 }
 
 // --------------------
-// 検索・五十音絞り込み・描画
+// 検索・五十音・区分絞り込み・描画
 // --------------------
 function matchesKana(item, targetKana) {
     if (!targetKana) return true;
@@ -216,23 +216,40 @@ function matchesKubun(item, targetKubun) {
     return normalizeText(item.kubun).includes(normalizeText(targetKubun));
 }
 
+function getSearchPriority(item, normKeyword) {
+    if (!normKeyword) return 0;
+
+    const normName = normalizeText(item.name);
+    const normHinmoku = normalizeText(item.hinmoku);
+    const normType = normalizeText(item.type);
+    const normYomi = normalizeText(item.yomi);
+    const normKubun = normalizeText(item.kubun);
+    const normMethod = normalizeText(item.method);
+    const normCarry = normalizeText(item.carry);
+
+    if (normName.startsWith(normKeyword)) return 1;
+    if (normName.includes(normKeyword)) return 2;
+
+    if (
+        normHinmoku.includes(normKeyword) ||
+        normType.includes(normKeyword) ||
+        normYomi.includes(normKeyword) ||
+        normKubun.includes(normKeyword)
+    ) {
+        return 3;
+    }
+
+    if (normMethod.includes(normKeyword) || normCarry.includes(normKeyword)) {
+        return 4;
+    }
+
+    return 99;
+}
+
 function matchesKeyword(item, keyword) {
     const normKeyword = normalizeText(keyword);
     if (!normKeyword) return true;
-
-    const searchableText = [
-        item.name,
-        item.yomi,
-        item.kubun,
-        item.type,
-        item.hinmoku,
-        item.method,
-        item.carry
-    ]
-        .map(normalizeText)
-        .join(" ");
-
-    return searchableText.includes(normKeyword);
+    return getSearchPriority(item, normKeyword) < 99;
 }
 
 function performSearch() {
@@ -249,11 +266,18 @@ function performSearch() {
         return;
     }
 
-    currentResults = garbageData.filter(item =>
-        matchesKana(item, currentKana) &&
-        matchesKubun(item, currentKubun) &&
-        matchesKeyword(item, normKeyword)
-    );
+    currentResults = garbageData
+        .filter(item =>
+            matchesKana(item, currentKana) &&
+            matchesKubun(item, currentKubun) &&
+            matchesKeyword(item, normKeyword)
+        )
+        .sort((a, b) => {
+            if (!normKeyword) return 0;
+            const priorityDiff = getSearchPriority(a, normKeyword) - getSearchPriority(b, normKeyword);
+            if (priorityDiff !== 0) return priorityDiff;
+            return normalizeText(a.name).localeCompare(normalizeText(b.name), "ja");
+        });
 
     renderResults();
 }
@@ -289,8 +313,7 @@ function renderResults() {
     }
 
     const sliceItems = currentResults.slice(0, displayLimit);
-   
-const cardsHtml = sliceItems.map((item) => {
+    const cardsHtml = sliceItems.map((item) => {
         const nameHtml = highlightText(item.name, currentHighlightKeyword);
         const kubunHtml = highlightText(item.kubun, currentHighlightKeyword);
         const typeHtml = item.type ? `<p><b>種類：</b>${highlightText(item.type, currentHighlightKeyword)}</p>` : "";
@@ -377,7 +400,6 @@ function filterKubun(kubun) {
     const clickedBtn = btnId ? document.getElementById(btnId) : null;
     filterByKubun(kubun, clickedBtn);
 }
-
 
 // --------------------
 // 画面リセット・フィルタークリア
